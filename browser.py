@@ -1,17 +1,21 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 from shutil import which
-import json
+import json, os
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path=which("chromium"))
+    browser=p.chromium.launch(executable_path=None if os.getenv("GITHUB_ACTIONS") else which("chromium"))
     t=browser.new_page(viewport={"width":360,"height":780})
-    t.set_default_timeout(2500)
+    t.set_default_timeout(8000)
     errors=[]
     t.on("pageerror",lambda e: errors.append(str(e)))
     t.route("http://localhost/**",lambda r:r.fulfill(content_type="text/html",body=Path("index.html").read_text()))
     t.goto("http://localhost/")
     t.on("dialog",lambda d:d.accept())
+    for width in [320, 390, 768, 1280]:
+        t.set_viewport_size({"width":width,"height":780})
+        assert t.evaluate("document.body.scrollWidth <= innerWidth")
+    t.set_viewport_size({"width":360,"height":780})
     t.select_option("select[aria-label=出題数]","5問")
     t.click(".primary")
     t.click(".choice")
@@ -64,6 +68,23 @@ with sync_playwright() as p:
       importData(JSON.stringify(legacy),'legacy')
       go(0);quiz()
       if(!document.querySelector('.right')||db.h[0].n!==1)throw Error('legacy')
+    }""")
+    t.evaluate("""()=>{
+      const saved=JSON.stringify(db)
+      const unchanged=()=>{if(JSON.stringify(db)!==saved) throw Error("partial import")}
+      for(const [kind,text] of [
+        ["backup","{}"],
+        ["legacy",JSON.stringify({h:{999:{}},run:null})],
+        ["csv",Engine.csv([{...seed[0],prompt:"conflict"}])]
+      ]){
+        let rejected=false
+        try {importData(text,kind)} catch(e){rejected=true}
+        if(!rejected)throw Error("invalid file accepted: "+kind)
+        unchanged()
+      }
+      const count=db.h[0].n
+      answer(1)
+      if(db.h[0].n!==count)throw Error("duplicate scoring")
     }""")
     assert not errors,errors
     print('PASS all questions, editing, backup restore and legacy history')

@@ -25,3 +25,19 @@ Node.js 20以上を推奨。追加パッケージは不要です。
 - bank.json は初期教材です。出典は[知財びより](https://github.com/daikichi-labs/chizai-biyori)と[e-Gov法令検索](https://laws.e-gov.go.jp/)です。原文は2026年12月28日の取り込み分で、改行や表記の整形を含みます。
 - `node build.js` で配布用の index.html を再生成します。`node build.js --check` と `node test.js` で整合性と動作を確認できます。
 - 画面のテストはPython版PlaywrightとChromiumを用意して `python3 browser.py` を実行します。
+
+## 自動テスト
+
+GitHub Actions の [DLE tests](https://github.com/daikichi-labs/daikichi-learning-engine/actions/workflows/test.yml) が push とプルリクエストで実行されます。Actions 画面から手動実行もできます。
+
+ローカルでの確認手順
+
+```sh
+node build.js --check
+node test.js
+python3 -m pip install playwright==1.55.0
+python3 -m playwright install chromium
+python3 browser.py
+```
+
+生成HTMLの一致、教材構造、復習間隔、CSV、ブラウザ操作、保存と復元を確認します。法令の解釈や正答そのものの妥当性は別途レビューが必要です。
