@@ -20,11 +20,35 @@
 
 Node.js 20以上を推奨。追加パッケージは不要です。
 
-- engine.js は採点・復習間隔・選問・CSV処理を担当し、DOMに依存しません。
+- learning-core.js は「知財びより」と共用する学習ロジックの原本です。採点・復習間隔・選問・定着の集計・中断セットの検査を扱います。HTMLや通信、端末の保存領域に依存しません。
+- engine.js は共通部品を読み込み、教材検査とCSV処理を加えます。
 - ui.js は学習、作問、履歴保存を担当します。page.html は画面のテンプレートです。
 - bank.json は初期教材です。出典は[知財びより](https://github.com/daikichi-labs/chizai-biyori)と[e-Gov法令検索](https://laws.e-gov.go.jp/)です。原文は2026年12月28日の取り込み分で、改行や表記の整形を含みます。
 - `node build.js` で配布用の index.html を再生成します。`node build.js --check` と `node test.js` で整合性と動作を確認できます。
 - 画面のテストはPython版PlaywrightとChromiumを用意して `python3 browser.py` を実行します。
+
+## 共通部品の使い方
+
+Node.js では次のように使います。ブラウザでは learning-core.js を先に読み込むと `LearningCore` を使えます。履歴と出題中のセットの保存はアプリ側が担当します。
+
+```js
+const core = require('./learning-core');
+const pool = [{ id: 0 }, { id: 7 }, { id: 10 }];
+const history = {};
+const ids = core.select(pool, history, 3, Date.now(), 'mix');
+const run = core.createRun(ids);
+const result = core.grade(run, history, 1, false);
+if (result) {
+  history[result.id] = result.entry;
+  const next = core.advance(result.run);
+  console.log(next.pos, core.stats(pool, history));
+}
+```
+
+- 一つの教材内でIDは一意な非負整数です。同順位の場合、配列の先頭から選びます。`mix` は未挑戦の枠を残し、`review` は復習優先、`new` は未挑戦だけを選びます。
+- 問題ごとに選択肢の順番を保持します。回答は元の選択肢番号で、1 が正解、2・3 が誤答、4 が「わからない」です。表示上の順番と区別してください。
+- `grade` は更新後のセットと1問分の記録を返します。更新後のセットに対して再度採点すると `null` になります。回答済みのときだけ `advance` で次に進みます。`pos === ids.length` で終了です。
+- `node --test learning-core.test.js` だけで共通部品を検査できます。配布先の知財びよりではこの2ファイルを同じコミットから固定して取り込みます。変更はここで行い、利用側でもテストしてから反映します。ブラウザでの外部スクリプト取得は不要です。
 
 ## 自動テスト
 
@@ -34,6 +58,7 @@ GitHub Actions の [DLE tests](https://github.com/daikichi-labs/daikichi-learnin
 
 ```sh
 node build.js --check
+node --test learning-core.test.js
 node test.js
 python3 -m pip install playwright==1.55.0
 python3 -m playwright install chromium

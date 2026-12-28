@@ -1,6 +1,6 @@
 'use strict';
 const Engine = (() => {
-  const day = 86400000;
+  const core = typeof module === 'undefined' ? LearningCore : require('./learning-core');
   function check(ok, msg) {
     if (!ok) throw Error(msg);
   }
@@ -35,48 +35,6 @@ const Engine = (() => {
       );
     }
     return rows;
-  }
-  function select(rows, h, size, now = Date.now()) {
-    const fresh = [],
-      review = [],
-      later = [];
-    for (const { id } of rows) {
-      const a = h[id];
-      if (!a) fresh.push(id);
-      else if (!a.streak || a.due <= now) review.push(id);
-      else later.push(id);
-    }
-    review.sort(
-      (a, b) =>
-        Number(!!h[a].streak) - Number(!!h[b].streak) || h[a].due - h[b].due,
-    );
-    later.sort((a, b) => h[a].due - h[b].due);
-    const limit = fresh.length && size > 1 ? size - 1 : size;
-    return [
-      ...review.slice(0, limit),
-      ...fresh,
-      ...review.slice(limit),
-      ...later,
-    ].slice(0, size);
-  }
-  function record(old, k, unsure = false, now = Date.now()) {
-    check([1, 2, 3, 4].includes(k), '回答が不正です');
-    const h = { n: 0, ok: 0, streak: 0, ...old, t: now };
-    h.n++;
-    if (k === 1) h.ok++;
-    h.last =
-      k === 4 ? 'unknown' : unsure ? 'unsure' : k === 1 ? 'correct' : 'wrong';
-    if (h.last === 'correct') {
-      h.streak++;
-      h.since ??= now;
-      h.learned = now - h.since >= day;
-    } else {
-      h.streak = 0;
-      delete h.since;
-      h.learned = false;
-    }
-    h.due = now + [0, 1, 3, 7, 14][Math.min(h.streak, 4)] * day;
-    return h;
   }
   const fields = [
     'id',
@@ -167,6 +125,6 @@ const Engine = (() => {
       }),
     );
   }
-  return { validate, select, record, csv, parse, fields, check };
+  return { ...core, validate, csv, parse, fields, check };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

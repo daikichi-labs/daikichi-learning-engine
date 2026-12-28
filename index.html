@@ -248,8 +248,182 @@
   </script>
   <!-- prettier-ignore -->
   <script>'use strict';
+// Shared by DLE and 知財びより. No DOM, storage or external dependencies.
+// IDs are stable, and choices are 1-based (1 = correct, 4 = don't know).
+const LearningCore = (() => {
+  const DAY = 86_400_000;
+  const intervals = [0, 1, 3, 7, 14];
+  const isChoice = (v) => Number.isInteger(v) && v >= 1 && v <= 4;
+  const natural = (v) => Number.isSafeInteger(v) && v >= 0;
+  const needsReview = (entry, now = Date.now()) => !!entry && (!entry.streak || entry.due <= now);
+
+  function validHistory(entry) {
+    return (
+      !!entry &&
+      ['n', 'ok', 'streak', 't', 'due'].every((k) => natural(entry[k])) &&
+      entry.ok <= entry.n &&
+      entry.streak <= entry.ok &&
+      (entry.since == null || natural(entry.since)) &&
+      (entry.learned == null || typeof entry.learned === 'boolean') &&
+      (entry.last == null || ['correct', 'wrong', 'unsure', 'unknown'].includes(entry.last)) &&
+      (entry.choice == null || isChoice(entry.choice))
+    );
+  }
+
+  // The input order breaks ties and controls the sequence of new material.
+  function select(rows, history, size, now = Date.now(), mode = 'mix') {
+    if (!natural(size) || !['mix', 'review', 'new'].includes(mode))
+      throw Error('出題条件が不正です');
+    const fresh = [],
+      review = [],
+      later = [];
+    for (const { id } of rows) {
+      const a = history[id];
+      if (!a) fresh.push(id);
+      else if (needsReview(a, now)) review.push(id);
+      else later.push(id);
+    }
+    if (mode === 'new') return fresh.slice(0, size);
+    const byDate = (a, b) => history[a].due - history[b].due;
+    review.sort(
+      (a, b) => Number(!!history[a].streak) - Number(!!history[b].streak) || byDate(a, b),
+    );
+    later.sort(byDate);
+    const limit = mode === 'mix' && fresh.length && size > 1 ? size - 1 : size;
+    return [...review.slice(0, limit), ...fresh, ...review.slice(limit), ...later].slice(0, size);
+  }
+
+  function record(old, k, unsure = false, now = Date.now()) {
+    if (!isChoice(k) || !natural(now)) throw Error('回答が不正です');
+    const h = { n: 0, ok: 0, streak: 0, ...old, t: now, choice: k };
+    h.n++;
+    if (k === 1) h.ok++;
+    h.last = k === 4 ? 'unknown' : unsure ? 'unsure' : k === 1 ? 'correct' : 'wrong';
+    if (h.last === 'correct') {
+      h.streak++;
+      h.since ??= now;
+      h.learned = now - h.since >= DAY;
+    } else {
+      h.streak = 0;
+      delete h.since;
+      h.learned = false;
+    }
+    h.due = now + intervals[Math.min(h.streak, intervals.length - 1)] * DAY;
+    return h;
+  }
+
+  function orderChoices(random) {
+    const a = [1, 2, 3];
+    for (let i = 2; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  function createRun(ids, random = Math.random) {
+    if (!ids.length || !ids.every(natural) || new Set(ids).size !== ids.length)
+      throw Error('出題IDが不正です');
+    return { ids: [...ids], pos: 0, answers: [], orders: ids.map(() => orderChoices(random)) };
+  }
+  function validRun(r, allowed, max = 10) {
+    if (!r || !Array.isArray(r.ids) || !r.ids.length || r.ids.length > max) return false;
+    const { ids, pos, orders, answers } = r;
+    return (
+      new Set(ids).size === ids.length &&
+      ids.every((id) => natural(id) && allowed.has(id)) &&
+      natural(pos) &&
+      pos <= ids.length &&
+      Array.isArray(orders) &&
+      orders.length === ids.length &&
+      orders.every(
+        (a) => Array.isArray(a) && a.length === 3 && [1, 2, 3].every((k) => a.includes(k)),
+      ) &&
+      Array.isArray(answers) &&
+      [pos, pos + 1].includes(answers.length) &&
+      answers.length <= ids.length &&
+      answers.every(isChoice) &&
+      (r.unsure == null || typeof r.unsure === 'boolean') &&
+      (r.flags == null ||
+        (typeof r.flags === 'object' &&
+          Object.entries(r.flags).every(
+            ([key, v]) =>
+              /^(0|[1-9]\d*)$/.test(key) && Number(key) < answers.length && typeof v === 'boolean',
+          ))) &&
+      ['recovered', 'gains'].every(
+        (key) =>
+          r[key] == null || (Array.isArray(r[key]) && r[key].every((id) => ids.includes(id))),
+      )
+    );
+  }
+
+  // Return a new run and a single history update. Duplicate clicks are no-ops.
+  function grade(run, history, k, unsure = false, now = Date.now()) {
+    if (!run || run.pos >= run.ids.length || run.pos !== run.answers.length || !isChoice(k))
+      return null;
+    const id = run.ids[run.pos],
+      old = history[id];
+    const uncertain = k !== 4 && !!unsure;
+    const entry = record(old, k, uncertain, now);
+    const next = {
+      ...run,
+      answers: [...run.answers, k],
+      unsure: false,
+      flags: { ...run.flags, [run.pos]: uncertain },
+    };
+    if (old?.n && !old.streak && entry.last === 'correct')
+      next.recovered = [...(run.recovered || []), id];
+    if (!old?.learned && entry.learned) next.gains = [...(run.gains || []), id];
+    return { id, entry, run: next };
+  }
+  function advance(run) {
+    if (!run || run.answers.length !== run.pos + 1 || run.pos >= run.ids.length) return null;
+    return { ...run, pos: run.pos + 1 };
+  }
+  function score(run) {
+    return run.answers.filter((k) => k === 1).length;
+  }
+  function stats(rows, history, now = Date.now()) {
+    const result = {
+      total: rows.length,
+      seen: 0,
+      attempts: 0,
+      correct: 0,
+      due: 0,
+      learned: 0,
+      checking: 0,
+    };
+    for (const { id } of rows) {
+      const h = history[id];
+      if (!h) continue;
+      result.seen++;
+      result.attempts += h.n;
+      result.correct += h.ok;
+      if (needsReview(h, now)) result.due++;
+      if (h.learned) result.learned++;
+      else if (h.since != null) result.checking++;
+    }
+    return result;
+  }
+  return Object.freeze({
+    DAY,
+    select,
+    needsReview,
+    record,
+    validHistory,
+    createRun,
+    validRun,
+    grade,
+    advance,
+    score,
+    stats,
+  });
+})();
+if (typeof module !== 'undefined') module.exports = LearningCore;
+</script>
+  <!-- prettier-ignore -->
+  <script>'use strict';
 const Engine = (() => {
-  const day = 86400000;
+  const core = typeof module === 'undefined' ? LearningCore : require('./learning-core');
   function check(ok, msg) {
     if (!ok) throw Error(msg);
   }
@@ -284,48 +458,6 @@ const Engine = (() => {
       );
     }
     return rows;
-  }
-  function select(rows, h, size, now = Date.now()) {
-    const fresh = [],
-      review = [],
-      later = [];
-    for (const { id } of rows) {
-      const a = h[id];
-      if (!a) fresh.push(id);
-      else if (!a.streak || a.due <= now) review.push(id);
-      else later.push(id);
-    }
-    review.sort(
-      (a, b) =>
-        Number(!!h[a].streak) - Number(!!h[b].streak) || h[a].due - h[b].due,
-    );
-    later.sort((a, b) => h[a].due - h[b].due);
-    const limit = fresh.length && size > 1 ? size - 1 : size;
-    return [
-      ...review.slice(0, limit),
-      ...fresh,
-      ...review.slice(limit),
-      ...later,
-    ].slice(0, size);
-  }
-  function record(old, k, unsure = false, now = Date.now()) {
-    check([1, 2, 3, 4].includes(k), '回答が不正です');
-    const h = { n: 0, ok: 0, streak: 0, ...old, t: now };
-    h.n++;
-    if (k === 1) h.ok++;
-    h.last =
-      k === 4 ? 'unknown' : unsure ? 'unsure' : k === 1 ? 'correct' : 'wrong';
-    if (h.last === 'correct') {
-      h.streak++;
-      h.since ??= now;
-      h.learned = now - h.since >= day;
-    } else {
-      h.streak = 0;
-      delete h.since;
-      h.learned = false;
-    }
-    h.due = now + [0, 1, 3, 7, 14][Math.min(h.streak, 4)] * day;
-    return h;
   }
   const fields = [
     'id',
@@ -416,7 +548,7 @@ const Engine = (() => {
       }),
     );
   }
-  return { validate, select, record, csv, parse, fields, check };
+  return { ...core, validate, csv, parse, fields, check };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
 </script>
@@ -470,42 +602,11 @@ function validateState(d) {
     check(
       ids.has(Number(id)) &&
         String(Number(id)) === id &&
-        ['n', 'ok', 'streak', 'due', 't'].every(
-          (k) => Number.isSafeInteger(h[k]) && h[k] >= 0,
-        ) &&
-        h.ok <= h.n &&
-        h.streak <= h.ok,
+        Engine.validHistory(h),
       '学習履歴が不正です',
     );
-    check(h.since == null || Number.isSafeInteger(h.since), '日付が不正です');
   }
-  const r = d.run;
-  if (r) {
-    check(
-      Array.isArray(r.ids) &&
-        r.ids.length > 0 &&
-        r.ids.length <= 10 &&
-        r.ids.every((id) => ids.has(id)) &&
-        new Set(r.ids).size === r.ids.length &&
-        Number.isInteger(r.pos) &&
-        r.pos >= 0 &&
-        r.pos <= r.ids.length,
-      '中断データが不正です',
-    );
-    check(
-      r.orders.length === r.ids.length &&
-        r.orders.every(
-          (a) =>
-            Array.isArray(a) &&
-            a.length === 3 &&
-            [1, 2, 3].every((k) => a.includes(k)),
-        ) &&
-        [r.pos, r.pos + 1].includes(r.answers.length) &&
-        r.answers.length <= r.ids.length &&
-        r.answers.every((k) => [1, 2, 3, 4].includes(k)),
-      '回答データが不正です',
-    );
-  }
+  if (d.run !== null) check(Engine.validRun(d.run, ids), '中断データが不正です');
   return d;
 }
 let startup = '';
@@ -556,21 +657,19 @@ function pool() {
   );
 }
 function home() {
-  const rows = pool(),
-    seen = rows.map((q) => db.h[q.id]).filter(Boolean),
-    n = seen.reduce((v, h) => v + h.n, 0),
-    ok = seen.reduce((v, h) => v + h.ok, 0);
+  const rows = pool();
+  const {seen, attempts:n, correct:ok, due, learned} = Engine.stats(rows, db.h);
   const count = Math.min(rows.length, limit);
   main.innerHTML = `<section class="hero"><small>LEARNING　 /　学習セッション</small><h1>${db.run ? '続きから学ぶ' : '今日の学習'}</h1>
  <div class="row">${filters()}<select aria-label="出題数" onchange="limit=Number(this.value);home()">${[3, 5, 10].map((x) => `<option value="${x}" ${x === limit ? 'selected' : ''}>${x}問</option>`).join('')}</select></div>
- <p class="sub">対象 ${rows.length}問　・　復習対象 ${seen.filter((h) => !h.streak || h.due <= Date.now()).length}問</p>
+ <p class="sub">対象 ${rows.length}問　・　復習対象 ${due}問</p>
  <div class="row">${db.run ? '<button class="primary" onclick="quiz()">再開する</button>' : ''}
  <button class="${db.run ? '' : 'primary'}" onclick="start()" ${!count ? 'disabled' : ''}>${db.run ? '新しく' : ''}${count}問はじめる</button></div></section>
  <div class="grid">${[
-   ['挑戦済み', seen.length + ' / ' + rows.length],
+   ['挑戦済み', seen + ' / ' + rows.length],
    ['累計回答', n + '問'],
    ['正答率', n ? Math.round((ok / n) * 100) + '%' : '—'],
-   ['定着済み', seen.filter((h) => h.learned).length + '問'],
+   ['定着済み', learned + '問'],
  ]
    .map(
      ([label, v]) =>
@@ -595,19 +694,7 @@ function start() {
     return;
   const ids = Engine.select(pool(), db.h, limit);
   if (!ids.length) return;
-  db.run = {
-    ids,
-    pos: 0,
-    answers: [],
-    orders: ids.map(() => {
-      const a = [1, 2, 3];
-      for (let i = 2; i; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [a[i], a[j]] = [a[j], a[i]];
-      }
-      return a;
-    }),
-  };
+  db.run = Engine.createRun(ids);
   save();
   quiz();
 }
@@ -617,7 +704,7 @@ function quiz() {
     i = r.pos,
     k = r.answers[i];
   if (i === r.ids.length) {
-    main.innerHTML = `<section class="quiz"><h1>${i}問中 ${r.answers.filter((a) => a === 1).length}問正解</h1><p>おつかれさまでした！</p>${r.ids.map((id, j) => `<details><summary>${r.answers[j] === 1 ? '○' : '復習'}　${esc(find(id).topic || find(id).prompt)}</summary>${esc(find(id).answer)}<br>${esc(find(id).explanation)}</details>`).join('')}<button class="primary" onclick="db.run=null;save();go(0)">学習を終える</button></section>`;
+    main.innerHTML = `<section class="quiz"><h1>${i}問中 ${Engine.score(r)}問正解</h1><p>おつかれさまでした！</p>${r.ids.map((id, j) => `<details><summary>${r.answers[j] === 1 ? '○' : '復習'}　${esc(find(id).topic || find(id).prompt)}</summary>${esc(find(id).answer)}<br>${esc(find(id).explanation)}</details>`).join('')}<button class="primary" onclick="db.run=null;save();go(0)">学習を終える</button></section>`;
     return;
   }
   const q = find(r.ids[i]),
@@ -627,17 +714,23 @@ function quiz() {
  ${
    k
      ? `<p><strong>${k === 1 ? '正解！' : '正解は「' + esc(q.answer) + '」'}</strong></p><p>${esc(q.explanation)}</p>${q.terms ? `<details><summary>用語</summary>${esc(q.terms)}</details>` : ''}${q.source || q.original ? `<details><summary>${esc(q.source || '参考資料')}</summary>${esc(q.original)}</details>` : ''}
- <button class="primary" onclick="db.run.pos++;save();quiz()">${i + 1 === r.ids.length ? '結果を見る' : '次の問題へ'}</button>`
+ <button class="primary" onclick="advanceQuestion()">${i + 1 === r.ids.length ? '結果を見る' : '次の問題へ'}</button>`
      : '<div class="row"><label><input id="unsure" type="checkbox"> 自信なし</label><button onclick="answer(4)">わからない</button></div>'
  }</section>`;
   window.scrollTo(0, 0);
 }
+function advanceQuestion() {
+  const next = Engine.advance(db.run);
+  if (!next) return;
+  db.run = next;
+  save();
+  quiz();
+}
 function answer(k) {
-  const r = db.run;
-  if (!r || r.pos !== r.answers.length) return;
-  const id = r.ids[r.pos];
-  db.h[id] = Engine.record(db.h[id], k, $('#unsure').checked);
-  r.answers.push(k);
+  const update = Engine.grade(db.run, db.h, k, $('#unsure')?.checked);
+  if (!update) return;
+  db.h[update.id] = update.entry;
+  db.run = update.run;
   save();
   quiz();
 }

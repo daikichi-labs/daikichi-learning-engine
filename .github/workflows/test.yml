@@ -23,6 +23,8 @@ jobs:
           python-version: '3.12'
       - name: Check generated app
         run: node build.js --check
+      - name: Test shared learning core
+        run: node --test learning-core.test.js
       - name: Test learning engine and CSV
         run: node test.js
       - name: Install browser
